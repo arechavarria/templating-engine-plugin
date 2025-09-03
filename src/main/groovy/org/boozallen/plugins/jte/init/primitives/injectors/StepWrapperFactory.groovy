@@ -32,6 +32,8 @@ import org.jenkinsci.plugins.workflow.job.WorkflowJob
 import org.jenkinsci.plugins.workflow.job.WorkflowRun
 import java.lang.reflect.Field
 
+import static org.boozallen.plugins.jte.init.primitives.injectors.StepWrapperScriptCache.getOrCompile
+
 /**
  * Produces StepWrappers
  */
@@ -138,7 +140,6 @@ class StepWrapperFactory{
      * @return an executable and wired executable script
      */
     StepWrapperScript prepareScript(StepWrapper step, String sourceText){
-        StepWrapperScript script
         if(exec.getShell() == null || exec.getTrustedShell() == null){
             exec.parseScript()
         }
@@ -153,18 +154,21 @@ class StepWrapperFactory{
         """
         GroovyShell shell = exec.getTrustedShell()
         String scriptName = "JTE_${step.library ?: "Default"}_${step.name}"
-        try {
+        String cacheKey = "${scriptName}_${sourceText.hashCode()}"
+        StepWrapperScript script = getOrCompile(cacheKey){
             try {
-                script = shell.reparse(scriptName, modifiedSource) as StepWrapperScript
-            } catch (LinkageError e) {
-                // on restarts, we can run into a "class already define"
-                // exception.. so just reload the script from the classloader.
-                script = shell.getClassLoader().loadClass(scriptName).newInstance()
+                try {
+                    return shell.reparse(scriptName, modifiedSource) as StepWrapperScript
+                } catch (LinkageError e) {
+                    // on restarts, we can run into a "class already define"
+                    // exception.. so just reload the script from the classloader.
+                    return shell.getClassLoader().loadClass(scriptName).newInstance()
+                }
+            } catch(any){
+                TemplateLogger logger = new TemplateLogger(exec.getOwner().getListener())
+                logger.printError("Failed to parse step text. Library: ${step.library}. Step: ${step.name}.")
+                throw any
             }
-        } catch(any){
-            TemplateLogger logger = new TemplateLogger(exec.getOwner().getListener())
-            logger.printError("Failed to parse step text. Library: ${step.library}. Step: ${step.name}.")
-            throw any
         }
         /*
          * set whatever runtime specific contexts are required for this step, such as:
